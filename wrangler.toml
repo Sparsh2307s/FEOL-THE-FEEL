@@ -4,6 +4,7 @@ compatibility_date = "2026-12-01"
 
 [vars]
 APP_ENV = "production"
+SHIPROCKET_PICKUP_LOCATION = "Feol -The feel"
 
 # Configure secrets with:
 # wrangler secret put SUPABASE_URL
