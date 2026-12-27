@@ -157,6 +157,106 @@ async function razorpayWebhook(request, env) {
   return json({ received: true });
 }
 
+
+async function isAdmin(request, env) {
+  const token = request.headers.get("Authorization")?.replace(/^Bearer\\s+/i, "");
+  return Boolean(env.FEOL_ADMIN_TOKEN && token && await safeEqual(token, env.FEOL_ADMIN_TOKEN));
+}
+
+async function shiprocketToken(env) {
+  const response = await fetch("https://apiv2.shiprocket.in/v1/external/auth/login", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: env.SHIPROCKET_EMAIL, password: env.SHIPROCKET_PASSWORD })
+  });
+  const data = await response.json();
+  if (!response.ok || !data.token) throw new Error("Shiprocket authentication failed.");
+  return data.token;
+}
+
+async function createShipment(request, env) {
+  if (!await isAdmin(request, env)) return json({ error: "Admin authorization required." }, 401);
+  const { order_id } = await request.json();
+  if (typeof order_id !== "string" || order_id.length > 80) return json({ error: "Valid order_id is required." }, 400);
+  const orders = await supabase(env, `orders?id=eq.${encodeURIComponent(order_id)}&select=*`);
+  const order = orders[0];
+  if (!order) return json({ error: "Order not found." }, 404);
+  if (order.payment_status !== "paid" && order.payment_method !== "cod") return json({ error: "Only paid or COD orders can be shipped." }, 409);
+  if (order.shiprocket_shipment_id) return json({ error: "Shipment already created.", shipment_id: order.shiprocket_shipment_id }, 409);
+  const items = await supabase(env, `order_items?order_id=eq.${encodeURIComponent(order_id)}&select=*`);
+  if (!items.length) return json({ error: "Order has no items." }, 409);
+  const address = order.address || {};
+  const required = ["city", "state", "postal_code"];
+  if (!address.line1 || required.some((key) => !address[key]) || !order.phone || !order.customer_name) {
+    return json({ error: "Order is missing a complete shipping address or customer details." }, 422);
+  }
+  const token = await shiprocketToken(env);
+  const payload = {
+    order_id: order.id,
+    order_date: new Date(order.created_at || Date.now()).toISOString().slice(0, 19).replace("T", " "),
+    pickup_location: env.SHIPROCKET_PICKUP_LOCATION,
+    billing_customer_name: order.customer_name,
+    billing_last_name: address.last_name || "",
+    billing_address: address.line1,
+    billing_address_2: address.line2 || "",
+    billing_city: address.city,
+    billing_pincode: String(address.postal_code),
+    billing_state: address.state,
+    billing_country: address.country || "India",
+    billing_email: order.email || "orders@feol.in",
+    billing_phone: order.phone,
+    shipping_is_billing: true,
+    order_items: items.map((item) => ({
+      name: item.product_name,
+      sku: item.product_id,
+      units: item.quantity,
+      selling_price: (item.unit_price_paise / 100).toFixed(2)
+    })),
+    payment_method: order.payment_method === "cod" ? "COD" : "Prepaid",
+    sub_total: (order.subtotal_paise / 100).toFixed(2),
+    length: Number(env.PARCEL_LENGTH_CM || 20),
+    breadth: Number(env.PARCEL_BREADTH_CM || 15),
+    height: Number(env.PARCEL_HEIGHT_CM || 8),
+    weight: Number(env.PARCEL_WEIGHT_KG || 0.5)
+  };
+  if (!payload.pickup_location) return json({ error: "Configure SHIPROCKET_PICKUP_LOCATION first." }, 503);
+  const response = await fetch("https://apiv2.shiprocket.in/v1/external/orders/create/adhoc", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json();
+  if (!response.ok || !result.shipment_id) {
+    return json({ error: "Shiprocket could not create the shipment.", details: result.message || result.errors || "Provider error" }, 502);
+  }
+  await supabase(env, `orders?id=eq.${encodeURIComponent(order_id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      shiprocket_order_id: String(result.order_id || ""),
+      shiprocket_shipment_id: String(result.shipment_id),
+      order_status: "shipment_created"
+    })
+  });
+  return json({ ok: true, order_id, shiprocket_order_id: result.order_id, shipment_id: result.shipment_id, status: result.status || "created" });
+}
+
+async function trackShipment(request, env, orderId) {
+  const user = await currentUser(request, env);
+  const admin = await isAdmin(request, env);
+  if (!user && !admin) return json({ error: "Sign in is required." }, 401);
+  const filter = admin ? "" : `&user_id=eq.${encodeURIComponent(user.id)}`;
+  const orders = await supabase(env, `orders?id=eq.${encodeURIComponent(orderId)}${filter}&select=id,user_id,shiprocket_shipment_id,tracking_url,order_status`);
+  const order = orders[0];
+  if (!order) return json({ error: "Order not found." }, 404);
+  if (!order.shiprocket_shipment_id) return json({ order_id: order.id, status: order.order_status, tracking: null });
+  const token = await shiprocketToken(env);
+  const response = await fetch(`https://apiv2.shiprocket.in/v1/external/courier/track/shipment/${encodeURIComponent(order.shiprocket_shipment_id)}`, {
+    headers: { authorization: `Bearer ${token}` }
+  });
+  const data = await response.json();
+  if (!response.ok) return json({ error: "Unable to retrieve shipment tracking." }, 502);
+  return json({ order_id: order.id, status: order.order_status, tracking: data });
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin");
@@ -169,6 +269,9 @@ export default {
       if (url.pathname === "/api/payments/create-order" && request.method === "POST") return cors(await createPaymentOrder(request, env), origin, env);
       if (url.pathname === "/api/payments/verify" && request.method === "POST") return cors(await verifyPayment(request, env), origin, env);
       if (url.pathname === "/api/payments/webhook" && request.method === "POST") return cors(await razorpayWebhook(request, env), origin, env);
+      if (url.pathname === "/api/shipping/create" && request.method === "POST") return cors(await createShipment(request, env), origin, env);
+      const trackingMatch = url.pathname.match(/^\\/api\\/shipping\\/track\\/([^/]+)$/);
+      if (trackingMatch && request.method === "GET") return cors(await trackShipment(request, env, decodeURIComponent(trackingMatch[1])), origin, env);
       return cors(json({ error: "Not found" }, 404), origin, env);
     } catch (error) {
       return cors(json({ error: "The request could not be completed.", detail: env.APP_ENV === "development" ? error.message : undefined }, 500), origin, env);
