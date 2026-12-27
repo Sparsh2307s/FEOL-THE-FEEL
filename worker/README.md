@@ -1,22 +1,41 @@
 # FEOL API Worker
 
-This directory is the server-side integration boundary. Keep all provider secrets in Cloudflare Worker secrets, never in Vite environment variables or committed files.
+Cloudflare Worker API for FEOL. All payment-provider and Supabase service-role credentials stay server-side.
 
-## Required secrets
-- SUPABASE_URL
-- SUPABASE_SERVICE_ROLE_KEY
-- RAZORPAY_KEY_ID
-- RAZORPAY_KEY_SECRET
-- RAZORPAY_WEBHOOK_SECRET
-- SHIPROCKET_EMAIL
-- SHIPROCKET_PASSWORD
+## Routes
+- `GET /api/health` — health check.
+- `POST /api/payments/create-order` — requires a Supabase access token; validates products and prices against the database, creates a pending order, then creates a Razorpay order.
+- `POST /api/payments/verify` — requires the signed-in customer's token and verifies the Razorpay checkout signature.
+- `POST /api/payments/webhook` — verifies the raw-body Razorpay webhook signature and processes captured/failed events.
 
-## Routes to implement and verify before launch
-- GET /api/health
-- POST /api/payments/create-order — validate server-side cart and amount, then create Razorpay order
-- POST /api/payments/verify — verify Razorpay signature and persist payment state
-- POST /api/payments/webhook — verify webhook signature and process idempotently
-- POST /api/shipping/create — create shipment only for a valid persisted order
-- GET /api/shipping/track/:orderId — return authorized tracking details
+## Worker secrets
+Set these with `wrangler secret put NAME`:
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `RAZORPAY_KEY_ID`
+- `RAZORPAY_KEY_SECRET`
+- `RAZORPAY_WEBHOOK_SECRET`
 
-Do not expose the Supabase service-role key or Shiprocket/Razorpay secrets to the browser. Add rate limits, schema validation, idempotency, and authorization before production.
+Set `ALLOWED_ORIGINS` as a comma-separated Worker variable containing the exact production storefront origin(s), for example `https://your-domain.example`. Do not use a wildcard in production.
+
+## Create-order request
+```json
+{
+  "customer_name": "Customer",
+  "phone": "9876543210",
+  "address": { "line1": "Street", "city": "City", "state": "State", "postal_code": "000000", "country": "India" },
+  "items": [{ "product_id": "product-id-from-database", "quantity": 1 }]
+}
+```
+
+The Worker calculates item prices from `public.products`; client-submitted prices are never trusted. The optional `shipping_paise` value is currently accepted as a server-validated non-negative integer only for development. Before production, calculate shipping on the server from a trusted rate source and enforce inventory reservation/stock decrement in a database transaction or RPC.
+
+## Razorpay dashboard
+Create a webhook pointing to `/api/payments/webhook` and subscribe to `payment.captured`, `payment.failed`, and `order.paid`. Store the webhook secret as `RAZORPAY_WEBHOOK_SECRET`.
+
+## Important launch blockers
+- Apply `supabase/schema.sql` and insert real product rows with correct paise prices and stock.
+- Configure Supabase Phone Auth and an SMS provider for OTP.
+- Configure the Razorpay account, keys, allowed origins, and webhook.
+- Connect the frontend checkout to these endpoints and test with Razorpay test mode.
+- Add atomic inventory reservation, order cleanup, rate limiting, abuse protection, COD workflow, and shipping integration before accepting live orders.
