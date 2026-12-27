@@ -19,7 +19,7 @@ Set these with `wrangler secret put NAME`:
 - `SHIPROCKET_PASSWORD`
 - `FEOL_ADMIN_TOKEN`
 
-Set `ALLOWED_ORIGINS` as a comma-separated Worker variable containing the exact production storefront origin(s), for example `https://your-domain.example`. Do not use a wildcard in production.
+Set `ALLOWED_ORIGINS` as a comma-separated Worker variable containing the exact production storefront origin(s), for example `https://your-domain.example`. Do not use a wildcard in production.\n\nSet `SHIPPING_FLAT_PAISE` as a trusted server-side Worker variable before enabling checkout (for example, `9900` means ₹99). The checkout endpoint rejects requests until this value is configured; the browser cannot choose the shipping fee. Confirm your actual shipping policy and rate before setting it.
 
 ## Create-order request
 ```json
