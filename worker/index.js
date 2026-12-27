@@ -80,7 +80,11 @@ async function createPaymentOrder(request, env) {
     subtotal += product.price_paise * quantity;
     orderItems.push({ product_id: product.id, product_name: product.name, unit_price_paise: product.price_paise, quantity });
   }
-  const shipping = Number(env.SHIPPING_FLAT_PAISE);\n  if (!Number.isSafeInteger(shipping) || shipping < 0) return json({ error: "Shipping configuration is invalid." }, 503);
+  const destinationPin = String(address.postal_code || "");
+  if (!/^\d{6}$/.test(destinationPin)) return json({ error: "A valid 6-digit delivery PIN code is required." }, 400);
+  const quote = await getShiprocketRates(env, destinationPin, 0, subtotal / 100);
+  if (!quote.options.length) return json({ error: "Delivery is not currently serviceable at this PIN code." }, 422);
+  const shipping = Math.round(quote.options[0].rate * 100);
   const total = subtotal + shipping;
   if (total < 100 || total > 100000000) return json({ error: "Order total is outside the permitted range." }, 400);
 
@@ -171,6 +175,52 @@ async function shiprocketToken(env) {
   const data = await response.json();
   if (!response.ok || !data.token) throw new Error("Shiprocket authentication failed.");
   return data.token;
+}
+
+async function getShiprocketRates(env, deliveryPostcode, cod, declaredValue) {
+  if (!/^\d{6}$/.test(String(env.SHIPROCKET_PICKUP_POSTCODE || ""))) {
+    throw new Error("Configure SHIPROCKET_PICKUP_POSTCODE with the registered pickup PIN code.");
+  }
+  const token = await shiprocketToken(env);
+  const params = new URLSearchParams({
+    pickup_postcode: String(env.SHIPROCKET_PICKUP_POSTCODE),
+    delivery_postcode: String(deliveryPostcode),
+    cod: String(cod ? 1 : 0),
+    weight: String(Number(env.PARCEL_WEIGHT_KG || 0.5)),
+    length: String(Number(env.PARCEL_LENGTH_CM || 20)),
+    breadth: String(Number(env.PARCEL_BREADTH_CM || 15)),
+    height: String(Number(env.PARCEL_HEIGHT_CM || 10)),
+    declared_value: String(Math.max(1, Math.round(Number(declaredValue) || 1)))
+  });
+  const response = await fetch(`https://apiv2.shiprocket.in/v1/external/courier/serviceability/?${params}`, {
+    headers: { authorization: `Bearer ${token}` }
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error("Shiprocket could not calculate delivery rates.");
+  const options = (data.data?.available_courier_companies || [])
+    .filter((item) => item && item.blocked !== 1)
+    .map((item) => ({
+      courier_name: item.courier_name,
+      rate: Number(item.rate ?? item.cost ?? item.freight_charge),
+      estimated_days: item.estimated_delivery_days || null,
+      courier_company_id: item.courier_company_id
+    }))
+    .filter((item) => Number.isFinite(item.rate) && item.rate >= 0)
+    .sort((a, b) => a.rate - b.rate);
+  return { options, currency: data.currency || "INR" };
+}
+
+async function quoteShipping(request, env) {
+  const input = await request.json();
+  const pin = String(input?.delivery_postcode || "");
+  const cod = input?.cod === true;
+  const value = Number(input?.declared_value || 1);
+  if (!/^\d{6}$/.test(pin) || !Number.isFinite(value) || value < 1 || value > 10000000) {
+    return json({ error: "Enter a valid 6-digit delivery PIN code and order value." }, 400);
+  }
+  const quote = await getShiprocketRates(env, pin, cod, value);
+  if (!quote.options.length) return json({ serviceable: false, options: [], error: "No courier is available for this PIN code." }, 200);
+  return json({ serviceable: true, options: quote.options, currency: quote.currency, selected: quote.options[0] });
 }
 
 async function createShipment(request, env) {
@@ -269,6 +319,7 @@ export default {
       if (url.pathname === "/api/payments/create-order" && request.method === "POST") return cors(await createPaymentOrder(request, env), origin, env);
       if (url.pathname === "/api/payments/verify" && request.method === "POST") return cors(await verifyPayment(request, env), origin, env);
       if (url.pathname === "/api/payments/webhook" && request.method === "POST") return cors(await razorpayWebhook(request, env), origin, env);
+      if (url.pathname === "/api/shipping/quote" && request.method === "POST") return cors(await quoteShipping(request, env), origin, env);
       if (url.pathname === "/api/shipping/create" && request.method === "POST") return cors(await createShipment(request, env), origin, env);
       const trackingMatch = url.pathname.match(/^\/api\/shipping\/track\/([^/]+)$/);
       if (trackingMatch && request.method === "GET") return cors(await trackShipment(request, env, decodeURIComponent(trackingMatch[1])), origin, env);
