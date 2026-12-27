@@ -23,6 +23,10 @@ function App() {
   const [selected,setSelected] = useState(products[0]);
   const [email,setEmail] = useState('');
   const [phone,setPhone] = useState('');
+  const [customerName,setCustomerName] = useState('');
+  const [addressLine,setAddressLine] = useState('');
+  const [addressCity,setAddressCity] = useState('');
+  const [addressState,setAddressState] = useState('');
   const [otp,setOtp] = useState('');
   const [authMessage,setAuthMessage] = useState('');
   const [authStep,setAuthStep] = useState('phone');
@@ -39,7 +43,60 @@ function App() {
   const sendOtp = async (e)=>{e.preventDefault(); if(!supabase){setAuthMessage('Connect Supabase in your environment settings to enable live OTP.');return;} setBusy(true); const {error}=await supabase.auth.signInWithOtp({phone}); setBusy(false); setAuthMessage(error?.message||'OTP sent. Check your phone.'); if(!error)setAuthStep('otp');};
   const verifyOtp = async (e)=>{e.preventDefault(); if(!supabase)return;setBusy(true);const {error}=await supabase.auth.verifyOtp({phone,token:otp,type:'sms'});setBusy(false);setAuthMessage(error?.message||'You are signed in.');};
   const checkShipping = async (e)=>{e.preventDefault();setNotice('');setShippingQuote(null);if(!/^\d{6}$/.test(deliveryPin)){setNotice('Enter a valid 6-digit delivery PIN code.');return;}const api=import.meta.env.VITE_FEOL_API_URL;if(!api){setNotice('Shipping rate service is not connected yet.');return;}setQuoteBusy(true);try{const response=await fetch(api.replace(/\/$/,'')+'/api/shipping/quote',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({delivery_postcode:deliveryPin,cod:false,declared_value:total})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not calculate delivery.');if(!data.serviceable)throw new Error(data.error||'Delivery is not available for this PIN code.');setShippingQuote(data.selected);setNotice('Live Shiprocket rates loaded for this PIN code.');}catch(error){setNotice(error.message||'Unable to calculate delivery.');}finally{setQuoteBusy(false);}};
-  const checkout = ()=>setNotice('Shipping quote is ready. Secure payment checkout integration is not connected yet.');
+  const checkout = async ()=>{
+    setNotice('');
+    if(!supabase){setNotice('Account service is not configured. Supabase must be connected before checkout.');return;}
+    const api=import.meta.env.VITE_FEOL_API_URL;
+    if(!api){setNotice('Payment service is not connected. Configure VITE_FEOL_API_URL after deploying the FEOL API.');return;}
+    if(!customerName.trim()||!/^\\+?[0-9]{10,15}$/.test(phone.replace(/[\\s-]/g,''))||!addressLine.trim()||!addressCity.trim()||!addressState.trim()||!/^\\d{6}$/.test(deliveryPin)){
+      setNotice('Complete your name, phone, street address, city, state and 6-digit PIN code before checkout.');return;
+    }
+    setBusy(true);
+    try{
+      const {data:sessionData,error:sessionError}=await supabase.auth.getSession();
+      if(sessionError)throw sessionError;
+      const accessToken=sessionData.session?.access_token;
+      if(!accessToken){setNotice('Please sign in from ACCOUNT before placing your order.');return;}
+      const items=products.filter(p=>cart[p.id]>0).map(p=>({product_id:p.id,quantity:cart[p.id]}));
+      const response=await fetch(api.replace(/\\/$/, '')+'/api/payments/create-order',{
+        method:'POST',
+        headers:{'content-type':'application/json',authorization:'Bearer '+accessToken},
+        body:JSON.stringify({customer_name:customerName.trim(),phone:phone.replace(/[\\s-]/g,''),email:email.trim(),address:{line1:addressLine.trim(),city:addressCity.trim(),state:addressState.trim(),postal_code:deliveryPin,country:'India'},items})
+      });
+      const order=await response.json();
+      if(!response.ok)throw new Error(order.error||'Unable to create your order.');
+      if(!window.Razorpay){
+        await new Promise((resolve,reject)=>{
+          const script=document.createElement('script');
+          script.src='https://checkout.razorpay.com/v1/checkout.js';
+          script.onload=resolve;
+          script.onerror=()=>reject(new Error('Unable to load secure payment checkout.'));
+          document.body.appendChild(script);
+        });
+      }
+      const payment=new window.Razorpay({
+        key:order.key_id,amount:order.amount,currency:order.currency||'INR',
+        name:'FEOL',description:'FEOL fragrance order',order_id:order.razorpay_order_id,
+        prefill:{name:customerName,email,contact:phone},theme:{color:'#806747'},
+        handler:async result=>{
+          try{
+            const verified=await fetch(api.replace(/\\/$/, '')+'/api/payments/verify',{
+              method:'POST',
+              headers:{'content-type':'application/json',authorization:'Bearer '+accessToken},
+              body:JSON.stringify({order_id:order.order_id,razorpay_order_id:result.razorpay_order_id,razorpay_payment_id:result.razorpay_payment_id,razorpay_signature:result.razorpay_signature})
+            });
+            const confirmation=await verified.json();
+            if(!verified.ok)throw new Error(confirmation.error||'Payment verification failed.');
+            setCart({});setShippingQuote(null);setNotice('Payment successful. Your FEOL order '+order.order_id+' is confirmed.');setCartOpen(false);setPage('home');
+          }catch(error){setNotice('Payment received but confirmation needs support: '+error.message);}
+        },
+        modal:{ondismiss:()=>setNotice('Payment was not completed. Your bag is still saved.')}
+      });
+      payment.on('payment.failed',event=>setNotice(event.error?.description||'Payment failed. Please try again.'));
+      payment.open();
+    }catch(error){setNotice(error.message||'Checkout could not be completed.');}
+    finally{setBusy(false);}
+  };
   const nav = <>{[['home','HOME'],['shop','SHOP'],['story','OUR STORY'],['journal','JOURNAL'],['contact','CONTACT']].map(([id,label])=><button key={id} className={page===id?'nav-link active':'nav-link'} onClick={()=>navigate(id)}>{label}</button>)}</>;
   return <div className="app-shell">
     <div className="announcement">A NEW SIGNATURE, WAITING TO BE DISCOVERED <span>✳</span> COMPLIMENTARY SHIPPING ABOVE ₹2,999</div>
@@ -64,7 +121,7 @@ function App() {
       {page==='account'&&<section className="account-section"><div className="account-card"><p className="eyebrow">YOUR FEOL ACCOUNT</p><h1>Welcome<br/><em>back.</em></h1><p className="muted">Sign in with your mobile number to access your account.</p>{authStep==='phone'?<form onSubmit={sendOtp}><label>PHONE NUMBER</label><input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+91 98765 43210" required/><button className="button button-dark full" disabled={busy}>{busy?'SENDING…':'SEND OTP'} <ArrowRight size={16}/></button></form>:<form onSubmit={verifyOtp}><label>ONE-TIME PASSWORD</label><input value={otp} onChange={e=>setOtp(e.target.value)} placeholder="Enter 6-digit OTP" required/><button className="button button-dark full" disabled={busy}>{busy?'VERIFYING…':'VERIFY & SIGN IN'}</button></form>}{authMessage&&<p className="form-message">{authMessage}</p>}{!supabase&&<p className="form-hint">OTP is in setup mode. Add Supabase environment variables and configure an SMS provider to activate it.</p>}</div></section>}
     </main>
     <footer className="footer"><div className="footer-top"><div><button className="wordmark footer-logo" onClick={()=>navigate('home')}>FEOL<span>®</span></button><p>A signature in every note.</p></div><div className="footer-links"><div><b>EXPLORE</b><button onClick={()=>navigate('shop')}>Shop all</button><button onClick={()=>navigate('story')}>Our story</button><button onClick={()=>navigate('journal')}>Journal</button></div><div><b>HELP</b><button onClick={()=>navigate('contact')}>Contact</button><button onClick={()=>navigate('account')}>My account</button><span>Shipping & returns</span></div><div><b>FOLLOW</b><a href="https://instagram.com" target="_blank" rel="noreferrer">Instagram <ArrowUpRight size={13}/></a><a href="mailto:hello@feol.in">Email <ArrowUpRight size={13}/></a></div></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} FEOL FRAGRANCES</span><span>MADE TO BE FELT.</span><span>PRIVACY · TERMS</span></div></footer>
-    {cartOpen&&<div className="drawer-backdrop" onClick={()=>setCartOpen(false)}><aside className="cart-drawer" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>YOUR BAG <span>({count})</span></h2><button className="icon-btn" onClick={()=>setCartOpen(false)}><X/></button></div>{count===0?<div className="empty-cart"><ShoppingBag size={30}/><p>Your bag is waiting for something unforgettable.</p><button className="text-link" onClick={()=>navigate('shop')}>EXPLORE THE COLLECTION <ArrowRight size={15}/></button></div>:<><div className="cart-items">{products.filter(p=>cart[p.id]).map(p=><div className="cart-item" key={p.id}><img src={p.image}/><div><b>{p.name}</b><small>{p.size}</small><strong>₹{p.price.toLocaleString('en-IN')}</strong><div className="quantity"><button onClick={()=>change(p.id,-1)}><Minus size={12}/></button><span>{cart[p.id]}</span><button onClick={()=>change(p.id,1)}><Plus size={12}/></button></div></div></div>)}</div><div className="cart-summary"><div><span>SUBTOTAL</span><b>₹{total.toLocaleString('en-IN')}</b></div><form className="shipping-quote-form" onSubmit={checkShipping}><label>DELIVERY PIN CODE</label><div className="shipping-pin-row"><input inputMode="numeric" maxLength={6} value={deliveryPin} onChange={e=>{setDeliveryPin(e.target.value.replace(/\D/g,'').slice(0,6));setShippingQuote(null);}} placeholder="Enter 6-digit PIN code" required/><button className="button button-dark" disabled={quoteBusy}>{quoteBusy?'CHECKING…':'CHECK RATE'}</button></div></form>{shippingQuote&&<div className="shipping-quote-result"><span>DELIVERY · {shippingQuote.courier_name}</span><b>₹{Number(shippingQuote.rate).toFixed(2)}</b>{shippingQuote.estimated_days&&<small>Estimated {shippingQuote.estimated_days} days</small>}</div>}<small>Live courier pricing varies by destination and serviceability.</small><button className="button button-dark full" onClick={checkout} disabled={!shippingQuote}>CONTINUE TO CHECKOUT <ArrowRight size={16}/></button>{notice&&<p className="form-message">{notice}</p>}</div></>}</aside></div>}
+    {cartOpen&&<div className="drawer-backdrop" onClick={()=>setCartOpen(false)}><aside className="cart-drawer" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>YOUR BAG <span>({count})</span></h2><button className="icon-btn" onClick={()=>setCartOpen(false)}><X/></button></div>{count===0?<div className="empty-cart"><ShoppingBag size={30}/><p>Your bag is waiting for something unforgettable.</p><button className="text-link" onClick={()=>navigate('shop')}>EXPLORE THE COLLECTION <ArrowRight size={15}/></button></div>:<><div className="cart-items">{products.filter(p=>cart[p.id]).map(p=><div className="cart-item" key={p.id}><img src={p.image}/><div><b>{p.name}</b><small>{p.size}</small><strong>₹{p.price.toLocaleString('en-IN')}</strong><div className="quantity"><button onClick={()=>change(p.id,-1)}><Minus size={12}/></button><span>{cart[p.id]}</span><button onClick={()=>change(p.id,1)}><Plus size={12}/></button></div></div></div>)}</div><div className="cart-summary"><div><span>SUBTOTAL</span><b>₹{total.toLocaleString('en-IN')}</b></div><form className="shipping-quote-form" onSubmit={checkShipping}><label>DELIVERY PIN CODE</label><div className="shipping-pin-row"><input inputMode="numeric" maxLength={6} value={deliveryPin} onChange={e=>{setDeliveryPin(e.target.value.replace(/\D/g,'').slice(0,6));setShippingQuote(null);}} placeholder="Enter 6-digit PIN code" required/><button className="button button-dark" disabled={quoteBusy}>{quoteBusy?'CHECKING…':'CHECK RATE'}</button></div></form>{shippingQuote&&<div className="shipping-quote-result"><span>DELIVERY · {shippingQuote.courier_name}</span><b>₹{Number(shippingQuote.rate).toFixed(2)}</b>{shippingQuote.estimated_days&&<small>Estimated {shippingQuote.estimated_days} days</small>}</div>}<small>Live courier pricing varies by destination and serviceability.</small><div className="checkout-fields"><label>DELIVERY DETAILS</label><input value={customerName} onChange={e=>setCustomerName(e.target.value)} placeholder="Full name" autoComplete="name"/><input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="Mobile number with country code" autoComplete="tel"/><input value={email} onChange={e=>setEmail(e.target.value)} placeholder="Email address" type="email" autoComplete="email"/><input value={addressLine} onChange={e=>setAddressLine(e.target.value)} placeholder="House / street / area" autoComplete="street-address"/><div className="shipping-pin-row"><input value={addressCity} onChange={e=>setAddressCity(e.target.value)} placeholder="City"/><input value={addressState} onChange={e=>setAddressState(e.target.value)} placeholder="State"/></div></div><button className="button button-dark full" onClick={checkout} disabled={!shippingQuote||busy}>{busy?"PREPARING CHECKOUT…":"PAY SECURELY WITH RAZORPAY"} <ArrowRight size={16}/></button>{notice&&<p className="form-message">{notice}</p>}</div></>}</aside></div>}
   </div>;
 }
 
