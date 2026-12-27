@@ -48,7 +48,7 @@ function App() {
     if(!supabase){setNotice('Account service is not configured. Supabase must be connected before checkout.');return;}
     const api=import.meta.env.VITE_FEOL_API_URL;
     if(!api){setNotice('Payment service is not connected. Configure VITE_FEOL_API_URL after deploying the FEOL API.');return;}
-    if(!customerName.trim()||!/^\\+?[0-9]{10,15}$/.test(phone.replace(/[\\s-]/g,''))||!addressLine.trim()||!addressCity.trim()||!addressState.trim()||!/^\\d{6}$/.test(deliveryPin)){
+    if(!customerName.trim()||!/^\+?[0-9]{10,15}$/.test(phone.replace(/[\s-]/g,''))||!addressLine.trim()||!addressCity.trim()||!addressState.trim()||!/^\d{6}$/.test(deliveryPin)){
       setNotice('Complete your name, phone, street address, city, state and 6-digit PIN code before checkout.');return;
     }
     setBusy(true);
@@ -58,10 +58,10 @@ function App() {
       const accessToken=sessionData.session?.access_token;
       if(!accessToken){setNotice('Please sign in from ACCOUNT before placing your order.');return;}
       const items=products.filter(p=>cart[p.id]>0).map(p=>({product_id:p.id,quantity:cart[p.id]}));
-      const response=await fetch(api.replace(/\\/$/, '')+'/api/payments/create-order',{
+      const response=await fetch(api.replace(/\/$/, '')+'/api/payments/create-order',{
         method:'POST',
         headers:{'content-type':'application/json',authorization:'Bearer '+accessToken},
-        body:JSON.stringify({customer_name:customerName.trim(),phone:phone.replace(/[\\s-]/g,''),email:email.trim(),address:{line1:addressLine.trim(),city:addressCity.trim(),state:addressState.trim(),postal_code:deliveryPin,country:'India'},items})
+        body:JSON.stringify({customer_name:customerName.trim(),phone:phone.replace(/[\s-]/g,''),email:email.trim(),address:{line1:addressLine.trim(),city:addressCity.trim(),state:addressState.trim(),postal_code:deliveryPin,country:'India'},items})
       });
       const order=await response.json();
       if(!response.ok)throw new Error(order.error||'Unable to create your order.');
@@ -80,7 +80,7 @@ function App() {
         prefill:{name:customerName,email,contact:phone},theme:{color:'#806747'},
         handler:async result=>{
           try{
-            const verified=await fetch(api.replace(/\\/$/, '')+'/api/payments/verify',{
+            const verified=await fetch(api.replace(/\/$/, '')+'/api/payments/verify',{
               method:'POST',
               headers:{'content-type':'application/json',authorization:'Bearer '+accessToken},
               body:JSON.stringify({order_id:order.order_id,razorpay_order_id:result.razorpay_order_id,razorpay_payment_id:result.razorpay_payment_id,razorpay_signature:result.razorpay_signature})
