@@ -5,6 +5,10 @@ compatibility_date = "2026-12-01"
 [vars]
 APP_ENV = "production"
 SHIPROCKET_PICKUP_LOCATION = "Feol -The feel"
+PARCEL_LENGTH_CM = "20"
+PARCEL_BREADTH_CM = "15"
+PARCEL_HEIGHT_CM = "10"
+PARCEL_WEIGHT_KG = "0.5"
 
 # Configure secrets with:
 # wrangler secret put SUPABASE_URL
@@ -14,3 +18,4 @@ SHIPROCKET_PICKUP_LOCATION = "Feol -The feel"
 # wrangler secret put RAZORPAY_WEBHOOK_SECRET
 # wrangler secret put SHIPROCKET_EMAIL
 # wrangler secret put SHIPROCKET_PASSWORD
+# wrangler secret put FEOL_ADMIN_TOKEN
