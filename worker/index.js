@@ -159,7 +159,7 @@ async function razorpayWebhook(request, env) {
 
 
 async function isAdmin(request, env) {
-  const token = request.headers.get("Authorization")?.replace(/^Bearer\\s+/i, "");
+  const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
   return Boolean(env.FEOL_ADMIN_TOKEN && token && await safeEqual(token, env.FEOL_ADMIN_TOKEN));
 }
 
@@ -270,7 +270,7 @@ export default {
       if (url.pathname === "/api/payments/verify" && request.method === "POST") return cors(await verifyPayment(request, env), origin, env);
       if (url.pathname === "/api/payments/webhook" && request.method === "POST") return cors(await razorpayWebhook(request, env), origin, env);
       if (url.pathname === "/api/shipping/create" && request.method === "POST") return cors(await createShipment(request, env), origin, env);
-      const trackingMatch = url.pathname.match(/^\\/api\\/shipping\\/track\\/([^/]+)$/);
+      const trackingMatch = url.pathname.match(/^\/api\/shipping\/track\/([^/]+)$/);
       if (trackingMatch && request.method === "GET") return cors(await trackShipment(request, env, decodeURIComponent(trackingMatch[1])), origin, env);
       return cors(json({ error: "Not found" }, 404), origin, env);
     } catch (error) {
