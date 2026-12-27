@@ -1,0 +1,15 @@
+name = "feol-api"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+APP_ENV = "production"
+
+# Configure secrets with:
+# wrangler secret put SUPABASE_URL
+# wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+# wrangler secret put RAZORPAY_KEY_ID
+# wrangler secret put RAZORPAY_KEY_SECRET
+# wrangler secret put RAZORPAY_WEBHOOK_SECRET
+# wrangler secret put SHIPROCKET_EMAIL
+# wrangler secret put SHIPROCKET_PASSWORD
