@@ -80,7 +80,7 @@ async function createPaymentOrder(request, env) {
     subtotal += product.price_paise * quantity;
     orderItems.push({ product_id: product.id, product_name: product.name, unit_price_paise: product.price_paise, quantity });
   }
-  const shipping = Number(env.SHIPPING_FLAT_PAISE ?? 0);\n  if (!Number.isSafeInteger(shipping) || shipping < 0) return json({ error: "Shipping configuration is invalid." }, 503);
+  const shipping = Number(env.SHIPPING_FLAT_PAISE);\n  if (!Number.isSafeInteger(shipping) || shipping < 0) return json({ error: "Shipping configuration is invalid." }, 503);
   const total = subtotal + shipping;
   if (total < 100 || total > 100000000) return json({ error: "Order total is outside the permitted range." }, 400);
 
